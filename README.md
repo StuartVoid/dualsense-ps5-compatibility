@@ -10,12 +10,6 @@ darner).
 that runs the Xbox build 1.0.2.1 and loads `.dll` files from a `mods` folder before the game starts (VODKA,
 larp/LarpCity, VIctory, darner).
 
-VODKA is optional. With VODKA you get a little more:
-
-- its launcher has the settings under Settings → Mod Settings → DualSense PS5;
-- over Bluetooth, VODKA keeps its rumble reports from taking the actuators away while haptics play;
-- with the PS5 feel on, VODKA keeps the light bar dark until the game sets a colour.
-
 Status: first release. All its tests pass, but it has not yet been tried in game on every layer. Look in
 `dualsense-ps5.log` if something does not work.
 
@@ -38,8 +32,7 @@ Status: first release. All its tests pass, but it has not yet been tried in game
 ## Install
 
 1. Put `dualsense-ps5.dll` and `dualsense-ps5.ini` in the game's `mods` folder (the one your layer loads mods from).
-2. Turn off your layer's own DualSense haptics if it has them (VODKA and larp: `LARP_DS_HAPTICS=0`; the VODKA
-   launcher does this for you). Otherwise the mod plays them and the layer's hook fails, as one of them must.
+2. Turn off your layer's own DualSense haptics if it has them (VODKA and larp: `LARP_DS_HAPTICS=0`). Otherwise the mod plays them and the layer's hook fails, as one of them must.
 3. Start the game. `mods\dualsense-ps5.log` lists each part and whether it was placed.
 
 Settings are in `dualsense-ps5.ini`. Delete the DLL to uninstall.
@@ -47,11 +40,20 @@ Settings are in `dualsense-ps5.ini`. Delete the DLL to uninstall.
 ## Known limits
 
 - The game's own vibration setting is not read. Turn `haptics` off in the ini instead.
-- The light bar stays your layer's. With the PS5 feel, VODKA keeps it dark until the game sets a colour, as the PS5 does.
-- Over Bluetooth a layer's rumble reports can take the actuators back from the haptics. VODKA asks this mod and
-  leaves them alone while haptics sound. Other layers may not.
+- The light bar stays your layer's.
+- Over Bluetooth a layer's rumble reports can take the actuators back from the haptics (see For layer authors).
 - Every hook checks the game code it replaces first. On another build, or where another mod already changed that
   code, that part is skipped and the log says so.
+
+## For layer authors
+
+The DLL exports three `extern "C" fn() -> u8` a layer can ask, through `GetModuleHandleW("dualsense-ps5.dll")` and
+`GetProcAddress`:
+
+- `dualsense_ps5_bt_streaming`: haptics are streaming to a Bluetooth pad. Your DualSense reports should then leave
+  the two vibration-emulation bits clear while your motors are still.
+- `dualsense_ps5_bt_playing`: those haptics are sounding. Your motors should then be still.
+- `dualsense_ps5_feel`: the PS5 feel is on. On the PS5, the light bar is dark until the game sets a colour.
 
 ## Build
 
@@ -62,7 +64,7 @@ Settings are in `dualsense-ps5.ini`. Delete the DLL to uninstall.
 
 GPL-3.0-or-later (LICENSE).
 
-- Haptics port: lobomfz, VIctory-xmem#273. Bluetooth haptics, speaker, the standalone mod: VODKA fork.
+- Haptics port: lobomfz, VIctory-xmem#273. Bluetooth haptics, speaker and the standalone mod: StuartVoid.
 - PS5 feel, engine haptics, rumble levels, speed limiter and speaker routing: ported from
   [DualSense PS5 Parity 1.3](https://github.com/Chris346logo/dualsense-ps5-parity) (GPL-3.0-or-later).
 - Police radio on the speaker: larpcity/larp pull request 3116 (a-elkaim, GPL-3.0).
