@@ -25,14 +25,15 @@ Status: first release. All its tests pass, but it has not yet been tried in game
 - **PS5 feel.** The PS5's haptic strength, its band limit for the actuators and its engine haptics. Its rumble
   levels for shakes and impacts. The player 1 light.
 - **Speaker.** Phone, calls and the police radio come from the pad's speaker, as on the PS5. Over Bluetooth the
-  sound is sent as Opus.
+  sound is sent as Opus. `speaker_volume` in the ini turns it down.
 - **Adaptive Speed Limiter** (off by default). The PS5's driving aid: with the gas held lightly, the car keeps
   to the road's speed limit.
 
 ## Install
 
 1. Put `dualsense-ps5.dll` and `dualsense-ps5.ini` in the game's `mods` folder (the one your layer loads mods from).
-2. Turn off your layer's own DualSense haptics if it has them (VODKA and larp: `LARP_DS_HAPTICS=0`). Otherwise the mod plays them and the layer's hook fails, as one of them must.
+2. Nothing to turn off. With `haptics=1` the mod switches off VODKA's and larp's own DualSense haptics as it loads
+   (`LARP_DS_HAPTICS=0`), so they play once. On another layer that has its own, turn those off.
 3. Start the game. `mods\dualsense-ps5.log` lists each part and whether it was placed.
 
 Settings are in `dualsense-ps5.ini`. Delete the DLL to uninstall.
@@ -41,9 +42,10 @@ Settings are in `dualsense-ps5.ini`. Delete the DLL to uninstall.
 
 - The game's own vibration setting is not read. Turn `haptics` off in the ini instead.
 - The light bar stays your layer's.
-- A layer's rumble reports put the pad in rumble mode, which mutes the haptics. The mod switches the pad back each
-  time haptics start sounding after a quiet spell, but a layer that keeps sending rumble can still win (see For
-  layer authors).
+- A layer's rumble reports put the pad in rumble mode, which mutes the haptics and the speaker. While haptics
+  sound, the mod clears the two vibration bits and the motors from the layer's own reports as they go to the pad;
+  their trigger effects and light bar go through unchanged. It sees them through the `WriteFile` the layer's
+  executable imports. A layer that writes to the pad some other way still wins (see For layer authors).
 - Every hook checks the game code it replaces first. On another build, or where another mod already changed that
   code, that part is skipped and the log says so.
 
