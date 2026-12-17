@@ -1,0 +1,129 @@
+//! DualSense PS5: what the PS5 build of GTA VI does with a DualSense and the Xbox build (1.0.2.1) does not, for
+//! the PC layers that run the Xbox build (VODKA, larp, VIctory, darner). A DLL the layer loads from `mods`
+//! before it maps the game; settings in `dualsense-ps5.ini` beside it, what it did in `dualsense-ps5.log`.
+
+#![allow(clippy::missing_safety_doc)]
+
+pub mod band;
+pub mod config;
+pub mod engine;
+pub mod haptics;
+pub mod hook;
+pub mod image;
+pub mod limiter;
+pub mod log;
+pub mod opus;
+pub mod pad;
+pub mod reports;
+pub mod rumble;
+pub mod speaker;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::HMODULE;
+use windows_sys::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW};
+use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
+
+/// `mov edx, joaat("Haptics_XBOX_Gain")` in the audio settings' constructor (the `PadHaptics` group's gain,
+/// 0 dB), and the same for `Haptics_PS5_Gain` (+20 dB).
+pub const GAIN_NAME: usize = 0x5ad_0dd4;
+pub const XBOX_GAIN: [u8; 5] = [0xba, 0x1b, 0x18, 0x13, 0xf6];
+pub const PS5_GAIN: [u8; 5] = [0xba, 0x79, 0xf1, 0x2a, 0xe4];
+
+static FEEL: AtomicBool = AtomicBool::new(false);
+
+/// For the layer: 1 while haptics stream to a Bluetooth pad (its reports should then leave the two
+/// vibration-emulation bits clear while its motors are still).
+#[unsafe(no_mangle)]
+pub extern "C" fn dualsense_ps5_bt_streaming() -> u8 {
+    haptics::bluetooth_streaming().into()
+}
+
+/// For the layer: 1 while those haptics sound (its motors should then be still).
+#[unsafe(no_mangle)]
+pub extern "C" fn dualsense_ps5_bt_playing() -> u8 {
+    haptics::bluetooth_playing().into()
+}
+
+/// For the layer: 1 when the PS5 feel is on (light bar dark until the game sets a colour, as on the PS5).
+#[unsafe(no_mangle)]
+pub extern "C" fn dualsense_ps5_feel() -> u8 {
+    FEEL.load(Ordering::Relaxed).into()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut core::ffi::c_void) -> i32 {
+    match reason {
+        DLL_PROCESS_ATTACH => {
+            // SAFETY: our own module.
+            unsafe { DisableThreadLibraryCalls(module) };
+            let dir = folder(module);
+            std::thread::spawn(move || start(dir));
+        }
+        DLL_PROCESS_DETACH => pad::release(),
+        _ => {}
+    }
+    1
+}
+
+/// The folder this DLL is in.
+fn folder(module: HMODULE) -> PathBuf {
+    let mut name = [0u16; 1024];
+    // SAFETY: a buffer of ours, its length in characters.
+    let n = unsafe { GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32) } as usize;
+    PathBuf::from(String::from_utf16_lossy(&name[..n])).parent().map(PathBuf::from).unwrap_or_default()
+}
+
+fn start(dir: PathBuf) {
+    log::open(&dir.join("dualsense-ps5.log"));
+    let ini = std::fs::read_to_string(dir.join("dualsense-ps5.ini"));
+    let config = ini.as_deref().map(config::Config::parse).unwrap_or_default();
+    log!("dualsense-ps5 {}: {config:?}{}", env!("CARGO_PKG_VERSION"), if ini.is_err() { " (no ini, defaults)" } else { "" });
+    pad::watch(config.ps5_feel);
+    let since = Instant::now();
+    let base = loop {
+        if let Some(base) = image::find() {
+            break base;
+        }
+        if since.elapsed() > Duration::from_secs(300) {
+            log!("the game was not found in 5 minutes; nothing placed");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    log!("game image at {base:#x}, after {:.3} s", since.elapsed().as_secs_f32());
+    place(base, config);
+}
+
+fn place(base: usize, config: config::Config) {
+    let report = |what: &str, result: hook::Result| match result {
+        Ok(()) => log!("{what}: as on the PS5"),
+        Err(e) => log!("{what}: not placed: {e}"),
+    };
+    let mut gain_db = config.haptics_gain_db.unwrap_or(8.0);
+    if config.ps5_feel {
+        let gain = hook::patch(base + GAIN_NAME, &XBOX_GAIN, &PS5_GAIN);
+        // The title now mixes at the PS5's gain, so ours is left at unity.
+        if gain.is_ok() && config.haptics_gain_db.is_none() {
+            gain_db = 0.0;
+        }
+        // SAFETY (each install): the mapped game, before the parts they hook run.
+        report("haptic strength", gain);
+        report("engine haptics", unsafe { engine::install(base) });
+        report("shake and impact rumble", unsafe { rumble::install(base) });
+        FEEL.store(true, Ordering::Relaxed);
+    }
+    if config.speed_limiter {
+        report("adaptive speed limiter", unsafe { limiter::install(base) });
+    }
+    if config.haptics || config.speaker {
+        let mixer = haptics::install(base, config.haptics, gain_db, config.ps5_feel);
+        let hooked = mixer.is_ok();
+        report(if config.haptics { "haptics" } else { "mixer tap for the speaker" }, mixer);
+        if config.speaker && hooked {
+            report("controller speaker", unsafe { speaker::install(base) });
+        }
+    }
+}

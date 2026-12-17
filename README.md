@@ -1,0 +1,71 @@
+# DualSense PS5
+
+A mod for GTA VI on PC that makes a DualSense feel the way the game's PS5 version drives it. Made for the
+Xbox Series build **1.0.2.1** of the game. It runs on the layers that play that build (VODKA, larp, VIctory,
+darner).
+
+## Do I need VODKA?
+
+**No.** The mod finds the game in memory by itself and opens the DualSense by itself. It works with any PC layer
+that runs the Xbox build 1.0.2.1 and loads `.dll` files from a `mods` folder before the game starts (VODKA,
+larp/LarpCity, VIctory, darner).
+
+VODKA is optional. With VODKA you get a little more:
+
+- its launcher has the settings under Settings → Mod Settings → DualSense PS5;
+- over Bluetooth, VODKA keeps its rumble reports from taking the actuators away while haptics play;
+- with the PS5 feel on, VODKA keeps the light bar dark until the game sets a colour.
+
+Status: first release. All its tests pass, but it has not yet been tried in game on every layer. Look in
+`dualsense-ps5.log` if something does not work.
+
+## Requirements
+
+- GTA VI, Xbox Series build 1.0.2.1 (PC), on a layer as above.
+- A DualSense (or DualSense Edge), over USB or Bluetooth, on Windows 10 or 11.
+
+## Features
+
+- **Haptics.** The game's haptic sounds, which the PS5 version plays on the pad's actuators, play on your
+  DualSense. This works over USB (through the pad's audio) and over Bluetooth.
+- **PS5 feel.** The PS5's haptic strength, its band limit for the actuators and its engine haptics. Its rumble
+  levels for shakes and impacts. The player 1 light.
+- **Speaker.** Phone, calls and the police radio come from the pad's speaker, as on the PS5. Over Bluetooth the
+  sound is sent as Opus.
+- **Adaptive Speed Limiter** (off by default). The PS5's driving aid: with the gas held lightly, the car keeps
+  to the road's speed limit.
+
+## Install
+
+1. Put `dualsense-ps5.dll` and `dualsense-ps5.ini` in the game's `mods` folder (the one your layer loads mods from).
+2. Turn off your layer's own DualSense haptics if it has them (VODKA and larp: `LARP_DS_HAPTICS=0`; the VODKA
+   launcher does this for you). Otherwise the mod plays them and the layer's hook fails, as one of them must.
+3. Start the game. `mods\dualsense-ps5.log` lists each part and whether it was placed.
+
+Settings are in `dualsense-ps5.ini`. Delete the DLL to uninstall.
+
+## Known limits
+
+- The game's own vibration setting is not read. Turn `haptics` off in the ini instead.
+- The light bar stays your layer's. With the PS5 feel, VODKA keeps it dark until the game sets a colour, as the PS5 does.
+- Over Bluetooth a layer's rumble reports can take the actuators back from the haptics. VODKA asks this mod and
+  leaves them alone while haptics sound. Other layers may not.
+- Every hook checks the game code it replaces first. On another build, or where another mod already changed that
+  code, that part is skipped and the log says so.
+
+## Build
+
+`cargo build --release` (Rust 1.88+, MSVC). The DLL is `target\release\dualsense_ps5.dll`. Rename it to
+`dualsense-ps5.dll`.
+
+## Credits and licence
+
+GPL-3.0-or-later (LICENSE).
+
+- Haptics port: lobomfz, VIctory-xmem#273. Bluetooth haptics, speaker, the standalone mod: VODKA fork.
+- PS5 feel, engine haptics, rumble levels, speed limiter and speaker routing: ported from
+  [DualSense PS5 Parity 1.3](https://github.com/Chris346logo/dualsense-ps5-parity) (GPL-3.0-or-later).
+- Police radio on the speaker: larpcity/larp pull request 3116 (a-elkaim, GPL-3.0).
+- Bluetooth speaker report: [DS5Dongle](https://github.com/awalol/DS5Dongle) (MIT).
+- Bluetooth haptics report layout: Sdore's research in [SAxense](https://apps.sdore.me/SAxense). No code was copied.
+- libopus 1.5.2 (Xiph.Org, BSD-3-Clause, `third-party/opus-1.5.2/COPYING`).
