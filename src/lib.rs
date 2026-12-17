@@ -10,6 +10,7 @@ pub mod engine;
 pub mod haptics;
 pub mod hook;
 pub mod image;
+pub mod layer;
 pub mod limiter;
 pub mod log;
 pub mod opus;
@@ -24,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW};
+use windows_sys::Win32::System::Environment::SetEnvironmentVariableW;
 use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 
 /// `mov edx, joaat("Haptics_XBOX_Gain")` in the audio settings' constructor (the `PadHaptics` group's gain,
@@ -60,7 +62,15 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut core::ffi::
             // SAFETY: our own module.
             unsafe { DisableThreadLibraryCalls(module) };
             let dir = folder(module);
-            std::thread::spawn(move || start(dir));
+            let ini = std::fs::read_to_string(dir.join("dualsense-ps5.ini"));
+            let config = ini.as_deref().map(config::Config::parse).unwrap_or_default();
+            if config.haptics {
+                // The layer maps the game after its mods load, and only then reads this: VODKA's own USB haptics
+                // stay off, so the haptics play once.
+                // SAFETY: two terminated names.
+                unsafe { SetEnvironmentVariableW(w("LARP_DS_HAPTICS").as_ptr(), w("0").as_ptr()) };
+            }
+            std::thread::spawn(move || start(dir, ini.is_ok(), config));
         }
         DLL_PROCESS_DETACH => pad::release(),
         _ => {}
@@ -76,11 +86,19 @@ fn folder(module: HMODULE) -> PathBuf {
     PathBuf::from(String::from_utf16_lossy(&name[..n])).parent().map(PathBuf::from).unwrap_or_default()
 }
 
-fn start(dir: PathBuf) {
+fn w(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+fn start(dir: PathBuf, ini: bool, config: config::Config) {
     log::open(&dir.join("dualsense-ps5.log"));
-    let ini = std::fs::read_to_string(dir.join("dualsense-ps5.ini"));
-    let config = ini.as_deref().map(config::Config::parse).unwrap_or_default();
-    log!("dualsense-ps5 {}: {config:?}{}", env!("CARGO_PKG_VERSION"), if ini.is_err() { " (no ini, defaults)" } else { "" });
+    log!("dualsense-ps5 {}: {config:?}{}", env!("CARGO_PKG_VERSION"), if ini { "" } else { " (no ini, defaults)" });
+    if config.haptics || config.speaker {
+        match layer::install() {
+            Ok(()) => log!("layer's DualSense reports: their rumble bits are cleared while haptics sound"),
+            Err(e) => log!("layer's DualSense reports: not seen: {e}"),
+        }
+    }
     pad::watch(config.ps5_feel);
     let since = Instant::now();
     let base = loop {

@@ -62,18 +62,11 @@ pub fn playing() -> bool {
     PLAYING.load(Ordering::Acquire)
 }
 
-/// Whether the actuators sound now. When they start again after a quiet spell, the pads on that link are switched
-/// back to haptics: a layer's rumble report puts a DualSense in rumble mode, which mutes the haptics until a report
-/// without the vibration-emulation bits comes.
-/// While they sound, that is repeated once a second, for a layer that keeps sending rumble.
-fn sounding(now: bool, bluetooth: bool) {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    let started = PLAYING.swap(now, Ordering::AcqRel) != now && now;
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if started || now && last.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
-        *last = Some(Instant::now());
-        drop(last);
-        pad::reclaim(bluetooth);
+/// Whether the actuators sound now. On a change, the layer's last report goes to the pad again: without its
+/// vibration bits when they start (a DualSense in rumble mode mutes the haptics), as it was when they stop.
+fn sounding(now: bool) {
+    if PLAYING.swap(now, Ordering::AcqRel) != now {
+        crate::layer::sounding_changed(now);
     }
 }
 
@@ -372,7 +365,7 @@ mod player {
             spoken[heard..].fill(0.0);
             hushed = if spoken.iter().any(|&s| s.abs() > 1.0 / 32768.0) { 0 } else { hushed.saturating_add(1) };
             quiet = if samples.iter().any(|&s| s != 0) { 0 } else { quiet.saturating_add(1) };
-            sounding(quiet < HOLD, true);
+            sounding(quiet < HOLD);
             let mut opus = [0u8; 200];
             let speaking =
                 hushed <= TAIL && encoder.as_mut().is_some_and(|e| e.encode(&speaker_frame(&spoken), &mut opus) == Some(200));
@@ -489,7 +482,7 @@ mod player {
                     last_felt = Some(Instant::now());
                 }
                 // Sounding while anything was felt in the last quarter second.
-                sounding(last_felt.is_some_and(|t| t.elapsed() < Duration::from_millis(250)), false);
+                sounding(last_felt.is_some_and(|t| t.elapsed() < Duration::from_millis(250)));
                 let got = felt.max(heard);
                 if got == 0 {
                     // Let the endpoint run dry (it plays silence) rather than add latency.

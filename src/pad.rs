@@ -124,11 +124,13 @@ pub fn speaker(on: bool) {
     }
 }
 
-/// Switches the pads on one link back from rumble to haptics: a report with no vibration-emulation bit.
-pub fn reclaim(bluetooth: bool) {
+/// Sends a report of the layer's to the pads on one link, sized as each takes them.
+pub fn send_raw(bluetooth: bool, report: &[u8]) {
     let pads: Vec<_> = lock().iter().filter(|p| p.bluetooth == bluetooth).cloned().collect();
     for pad in pads {
-        pad.send(&state_report(pad.bluetooth, pad.length, Audio::Untouched, PLAYER_ONE.load(Ordering::Relaxed)));
+        let mut r = report.to_vec();
+        r.resize(pad.length.max(r.len()), 0);
+        pad.send(&r);
     }
 }
 
