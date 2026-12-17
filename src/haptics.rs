@@ -50,16 +50,31 @@ static FEEL_HAPTICS: AtomicBool = AtomicBool::new(false);
 static BAND: AtomicBool = AtomicBool::new(false);
 /// Linear gain, as f32 bits.
 static GAIN: AtomicU32 = AtomicU32::new(0);
-/// A stream to a Bluetooth pad is open, and it sounded in the last quarter second.
-static BT_STREAMING: AtomicBool = AtomicBool::new(false);
-static BT_PLAYING: AtomicBool = AtomicBool::new(false);
+/// A haptics stream to a pad (USB or Bluetooth) is open, and it sounded in the last quarter second.
+static STREAMING: AtomicBool = AtomicBool::new(false);
+static PLAYING: AtomicBool = AtomicBool::new(false);
 
-pub fn bluetooth_streaming() -> bool {
-    BT_STREAMING.load(Ordering::Acquire)
+pub fn streaming() -> bool {
+    STREAMING.load(Ordering::Acquire)
 }
 
-pub fn bluetooth_playing() -> bool {
-    BT_PLAYING.load(Ordering::Acquire)
+pub fn playing() -> bool {
+    PLAYING.load(Ordering::Acquire)
+}
+
+/// Whether the actuators sound now. When they start again after a quiet spell, the pads on that link are switched
+/// back to haptics: a layer's rumble report puts a DualSense in rumble mode, which mutes the haptics until a report
+/// without the vibration-emulation bits comes.
+/// While they sound, that is repeated once a second, for a layer that keeps sending rumble.
+fn sounding(now: bool, bluetooth: bool) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let started = PLAYING.swap(now, Ordering::AcqRel) != now && now;
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if started || now && last.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+        *last = Some(Instant::now());
+        drop(last);
+        pad::reclaim(bluetooth);
+    }
 }
 
 /// Stereo frames from the mixer to the player.
@@ -293,6 +308,21 @@ mod player {
         }
     }
 
+    /// The USB stream is open for as long as it lives.
+    struct Streaming;
+    impl Streaming {
+        fn new() -> Streaming {
+            STREAMING.store(true, Ordering::Release);
+            Streaming
+        }
+    }
+    impl Drop for Streaming {
+        fn drop(&mut self) {
+            PLAYING.store(false, Ordering::Release);
+            STREAMING.store(false, Ordering::Release);
+        }
+    }
+
     /// Streams the ring to a Bluetooth DualSense, one report every 10.7 ms while there is sound.
     fn play_bluetooth(pad: &pad::Pad) {
         let mut band = Band::new();
@@ -309,7 +339,7 @@ mod player {
         /// Reports of silence after which the motors are the layer's again (~250 ms).
         const HOLD: u32 = 24;
         crate::log!("haptics: playing over Bluetooth");
-        BT_STREAMING.store(true, Ordering::Release);
+        STREAMING.store(true, Ordering::Release);
         let _routed = Routed::new();
         let mut next = Instant::now();
         let (mut counter, mut quiet, mut failed, mut ticks) = (0u8, u32::MAX, 0u32, 0u32);
@@ -342,7 +372,7 @@ mod player {
             spoken[heard..].fill(0.0);
             hushed = if spoken.iter().any(|&s| s.abs() > 1.0 / 32768.0) { 0 } else { hushed.saturating_add(1) };
             quiet = if samples.iter().any(|&s| s != 0) { 0 } else { quiet.saturating_add(1) };
-            BT_PLAYING.store(quiet < HOLD, Ordering::Release);
+            sounding(quiet < HOLD, true);
             let mut opus = [0u8; 200];
             let speaking =
                 hushed <= TAIL && encoder.as_mut().is_some_and(|e| e.encode(&speaker_frame(&spoken), &mut opus) == Some(200));
@@ -357,8 +387,8 @@ mod player {
             failed = if pad.send(&report) { 0 } else { failed + 1 };
             counter = counter.wrapping_add(1);
         }
-        BT_PLAYING.store(false, Ordering::Release);
-        BT_STREAMING.store(false, Ordering::Release);
+        PLAYING.store(false, Ordering::Release);
+        STREAMING.store(false, Ordering::Release);
         if failed >= 20 {
             crate::log!("haptics: the Bluetooth pad stopped taking haptics reports");
         }
@@ -433,6 +463,8 @@ mod player {
             let render: IAudioRenderClient = client.GetService()?;
             client.Start()?;
             let _routed = Routed::new();
+            let _streaming = Streaming::new();
+            let mut last_felt = None::<Instant>;
             let mut band = Band::new();
             let mut mono = vec![0f32; size as usize];
             crate::log!("haptics: playing on {name} over USB ({channels} channels, {rate} Hz, {bits}-bit)");
@@ -453,6 +485,11 @@ mod player {
                     ring.pop_into(&mut frames[..want])
                 };
                 let heard = speaker::drain_into(&mut mono[..want]);
+                if frames[..felt].iter().any(|f| f[0] != 0.0 || f[1] != 0.0) {
+                    last_felt = Some(Instant::now());
+                }
+                // Sounding while anything was felt in the last quarter second.
+                sounding(last_felt.is_some_and(|t| t.elapsed() < Duration::from_millis(250)), false);
                 let got = felt.max(heard);
                 if got == 0 {
                     // Let the endpoint run dry (it plays silence) rather than add latency.

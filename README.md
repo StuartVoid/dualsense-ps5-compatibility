@@ -41,7 +41,9 @@ Settings are in `dualsense-ps5.ini`. Delete the DLL to uninstall.
 
 - The game's own vibration setting is not read. Turn `haptics` off in the ini instead.
 - The light bar stays your layer's.
-- Over Bluetooth a layer's rumble reports can take the actuators back from the haptics (see For layer authors).
+- A layer's rumble reports put the pad in rumble mode, which mutes the haptics. The mod switches the pad back each
+  time haptics start sounding after a quiet spell, but a layer that keeps sending rumble can still win (see For
+  layer authors).
 - Every hook checks the game code it replaces first. On another build, or where another mod already changed that
   code, that part is skipped and the log says so.
 
@@ -50,9 +52,9 @@ Settings are in `dualsense-ps5.ini`. Delete the DLL to uninstall.
 The DLL exports three `extern "C" fn() -> u8` a layer can ask, through `GetModuleHandleW("dualsense-ps5.dll")` and
 `GetProcAddress`:
 
-- `dualsense_ps5_bt_streaming`: haptics are streaming to a Bluetooth pad. Your DualSense reports should then leave
-  the two vibration-emulation bits clear while your motors are still.
-- `dualsense_ps5_bt_playing`: those haptics are sounding. Your motors should then be still.
+- `dualsense_ps5_streaming`: haptics are streaming to a pad, over USB or Bluetooth. Your DualSense reports should
+  then leave the two vibration-emulation bits clear while your motors are still.
+- `dualsense_ps5_playing`: those haptics are sounding. Your motors should then be still.
 - `dualsense_ps5_feel`: the PS5 feel is on. On the PS5, the light bar is dark until the game sets a colour.
 
 ## Build

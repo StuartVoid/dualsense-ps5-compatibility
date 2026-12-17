@@ -34,17 +34,17 @@ pub const PS5_GAIN: [u8; 5] = [0xba, 0x79, 0xf1, 0x2a, 0xe4];
 
 static FEEL: AtomicBool = AtomicBool::new(false);
 
-/// For the layer: 1 while haptics stream to a Bluetooth pad (its reports should then leave the two
+/// For the layer: 1 while haptics stream to a pad, over USB or Bluetooth (its reports should then leave the two
 /// vibration-emulation bits clear while its motors are still).
 #[unsafe(no_mangle)]
-pub extern "C" fn dualsense_ps5_bt_streaming() -> u8 {
-    haptics::bluetooth_streaming().into()
+pub extern "C" fn dualsense_ps5_streaming() -> u8 {
+    haptics::streaming().into()
 }
 
 /// For the layer: 1 while those haptics sound (its motors should then be still).
 #[unsafe(no_mangle)]
-pub extern "C" fn dualsense_ps5_bt_playing() -> u8 {
-    haptics::bluetooth_playing().into()
+pub extern "C" fn dualsense_ps5_playing() -> u8 {
+    haptics::playing().into()
 }
 
 /// For the layer: 1 when the PS5 feel is on (light bar dark until the game sets a colour, as on the PS5).

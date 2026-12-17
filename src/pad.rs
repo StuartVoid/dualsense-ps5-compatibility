@@ -124,6 +124,14 @@ pub fn speaker(on: bool) {
     }
 }
 
+/// Switches the pads on one link back from rumble to haptics: a report with no vibration-emulation bit.
+pub fn reclaim(bluetooth: bool) {
+    let pads: Vec<_> = lock().iter().filter(|p| p.bluetooth == bluetooth).cloned().collect();
+    for pad in pads {
+        pad.send(&state_report(pad.bluetooth, pad.length, Audio::Untouched, PLAYER_ONE.load(Ordering::Relaxed)));
+    }
+}
+
 /// On the way out: the pads' own sound path back, if the speaker ever played.
 pub fn release() {
     if EVER.load(Ordering::Relaxed)
