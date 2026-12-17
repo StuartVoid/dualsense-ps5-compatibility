@@ -113,6 +113,13 @@ static CASE_AT: AtomicUsize = AtomicUsize::new(0);
 static RADIO_BACK: AtomicUsize = AtomicUsize::new(0);
 /// The group's samples from the mixer to the player.
 static RING: Mutex<VecDeque<f32>> = Mutex::new(VecDeque::new());
+/// Our volume on the speaker's sound (linear, as f32 bits), before it is clamped.
+static VOLUME: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// `percent` of the game's level on the speaker (ini `speaker_volume`).
+pub fn set_volume(percent: u8) {
+    VOLUME.store((f32::from(percent.min(100)) / 100.0).to_bits(), Ordering::Relaxed);
+}
 
 /// Places the hooks.
 ///
@@ -339,7 +346,8 @@ pub unsafe fn take(group: usize) {
         if ring.is_empty() && samples.iter().all(|&s| s == 0.0) {
             return;
         }
-        ring.extend(samples.iter().map(|&s| if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 }));
+        let volume = f32::from_bits(VOLUME.load(Ordering::Relaxed));
+        ring.extend(samples.iter().map(|&s| if s.is_finite() { (s * volume).clamp(-1.0, 1.0) } else { 0.0 }));
         let over = ring.len().saturating_sub(BACKLOG);
         if over > 0 {
             ring.drain(..over);

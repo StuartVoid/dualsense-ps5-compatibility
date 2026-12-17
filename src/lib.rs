@@ -140,6 +140,7 @@ fn place(base: usize, config: config::Config) {
         let mixer = haptics::install(base, config.haptics, gain_db, config.ps5_feel);
         let hooked = mixer.is_ok();
         report(if config.haptics { "haptics" } else { "mixer tap for the speaker" }, mixer);
+        speaker::set_volume(config.speaker_volume);
         if config.speaker && hooked {
             report("controller speaker", unsafe { speaker::install(base) });
         }

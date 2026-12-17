@@ -458,6 +458,7 @@ mod player {
             let _routed = Routed::new();
             let _streaming = Streaming::new();
             let mut last_felt = None::<Instant>;
+            let mut voiced = false;
             let mut band = Band::new();
             let mut mono = vec![0f32; size as usize];
             crate::log!("haptics: playing on {name} over USB ({channels} channels, {rate} Hz, {bits}-bit)");
@@ -470,14 +471,21 @@ mod player {
                 if padding >= target {
                     continue;
                 }
-                let want = (target - padding) as usize;
+                let mut want = (target - padding) as usize;
+                // Speech once a frame and a half is waiting, so one late mixer frame leaves no gap in it.
+                let queued = speaker::queued();
+                voiced = queued >= if voiced { 1 } else { FRAME * 3 / 2 };
                 let felt = {
                     let mut guard = lock();
                     let Some(ring) = guard.as_mut() else { return Ok(()) };
                     ring.trim(BACKLOG);
+                    // Both streams share the frames: as many of each, or one would get silence put in the middle.
+                    if voiced && ring.len > 0 {
+                        want = want.min(ring.len).min(queued);
+                    }
                     ring.pop_into(&mut frames[..want])
                 };
-                let heard = speaker::drain_into(&mut mono[..want]);
+                let heard = if voiced { speaker::drain_into(&mut mono[..want]) } else { 0 };
                 if frames[..felt].iter().any(|f| f[0] != 0.0 || f[1] != 0.0) {
                     last_felt = Some(Instant::now());
                 }
