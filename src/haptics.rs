@@ -248,7 +248,7 @@ mod player {
             crate::log!("haptics: no COM ({e}); not played");
             return;
         }
-        let mut announced = false;
+        let (mut announced, mut seen) = (false, 0);
         loop {
             // SAFETY: COM calls with parameters built here.
             match unsafe { find() } {
@@ -264,7 +264,7 @@ mod player {
                         announced = false;
                         play_bluetooth(&pad);
                     } else if !announced {
-                        crate::log!("haptics: no DualSense to play on yet (USB or Bluetooth); looking every 2 s");
+                        crate::log!("haptics: no DualSense to play on yet (USB or Bluetooth); waiting for one");
                         announced = true;
                     }
                 }
@@ -273,7 +273,9 @@ mod player {
             if let Some(ring) = lock().as_mut() {
                 ring.len = 0;
             }
-            std::thread::sleep(Duration::from_secs(2));
+            // Until a pad comes or goes. A USB pad's audio endpoint can appear a little after its HID device.
+            seen = pad::wait_change(seen);
+            std::thread::sleep(Duration::from_millis(500));
         }
     }
 

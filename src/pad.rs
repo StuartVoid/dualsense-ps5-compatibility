@@ -1,12 +1,14 @@
-//! The DualSense pads plugged in or paired, looked for every two seconds. The mod opens each a second time (the
-//! layer keeps reading it through its own handle) to send its own reports.
+//! The DualSense pads plugged in or paired. They are looked for once at the start, then only when Windows says a
+//! HID device came or went (no polling). The mod opens each a second time (the layer keeps reading it through its
+//! own handle) to send its own reports.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-    DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W,
+    CM_NOTIFY_ACTION, CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE, CR_SUCCESS,
+    CM_Register_Notification, HCMNOTIFICATION, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W,
     SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
 };
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
@@ -135,13 +137,68 @@ pub fn release() {
     }
 }
 
-/// Looks for pads every two seconds, for good.
+/// Bumped each time the pads may have changed (a HID device came or went), with its waiters.
+static CHANGED: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+/// Whether Windows tells us of devices coming and going; without it, a look every few seconds.
+static NOTIFIED: AtomicBool = AtomicBool::new(false);
+
+fn changed() {
+    *CHANGED.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    CHANGED.1.notify_all();
+}
+
+/// Waits until the pads may have changed since `seen` (a value this returned before; 0 at first), and returns the
+/// new value. Without Windows' notifications, returns after a few seconds anyway.
+pub fn wait_change(seen: u64) -> u64 {
+    let guard = CHANGED.0.lock().unwrap_or_else(|e| e.into_inner());
+    let still = |now: &mut u64| *now == seen;
+    let guard = if NOTIFIED.load(Ordering::Relaxed) {
+        CHANGED.1.wait_while(guard, still).unwrap_or_else(|e| e.into_inner())
+    } else {
+        CHANGED.1.wait_timeout_while(guard, Duration::from_secs(3), still).unwrap_or_else(|e| e.into_inner()).0
+    };
+    *guard
+}
+
+/// Windows' word that a HID device came or went.
+unsafe extern "system" fn device_event(
+    _: HCMNOTIFICATION,
+    _: *const core::ffi::c_void,
+    _: CM_NOTIFY_ACTION,
+    _: *const CM_NOTIFY_EVENT_DATA,
+    _: u32,
+) -> u32 {
+    changed();
+    0
+}
+
+/// Looks for pads now, then each time a HID device comes or goes, for good.
 pub fn watch(player_one: bool) {
     PLAYER_ONE.store(player_one, Ordering::Relaxed);
+    // SAFETY: a filter of ours for the HID interface class; the callback lives as long as the process, and so does
+    // the registration (never undone).
+    unsafe {
+        let mut filter: CM_NOTIFY_FILTER = std::mem::zeroed();
+        filter.cbSize = size_of::<CM_NOTIFY_FILTER>() as u32;
+        filter.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
+        HidD_GetHidGuid(&mut filter.u.DeviceInterface.ClassGuid);
+        let mut handle: HCMNOTIFICATION = std::ptr::null_mut();
+        let ok = CM_Register_Notification(&filter, std::ptr::null(), Some(device_event), &mut handle) == CR_SUCCESS;
+        NOTIFIED.store(ok, Ordering::Relaxed);
+        if !ok {
+            crate::log!("pad: Windows gives no device notifications; looking for pads every 3 s instead");
+        }
+    }
     std::thread::spawn(|| {
+        let mut seen = 0;
         loop {
+            // A device that just arrived may need a moment before it opens.
             scan();
-            std::thread::sleep(Duration::from_secs(2));
+            if seen != 0 {
+                std::thread::sleep(Duration::from_millis(500));
+                scan();
+            }
+            seen = wait_change(seen);
         }
     });
 }
@@ -178,7 +235,10 @@ fn scan() {
             pad.send_state(audio);
         }
     }
-    PRESENT.store(!lock().is_empty(), Ordering::Relaxed);
+    let present = !lock().is_empty();
+    if PRESENT.swap(present, Ordering::Relaxed) != present {
+        changed();
+    }
 }
 
 fn open(path: Vec<u16>) -> Option<Pad> {
