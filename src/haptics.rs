@@ -232,8 +232,39 @@ unsafe fn take(group: usize) {
         if left.is_null() || right.is_null() {
             return;
         }
+        let (left, right) = (std::slice::from_raw_parts(left, FRAME), std::slice::from_raw_parts(right, FRAME));
+        if LOG_BURSTS.load(Ordering::Relaxed) {
+            burst(left, right);
+        }
         if let Some(ring) = lock().as_mut() {
-            ring.push(std::slice::from_raw_parts(left, FRAME), std::slice::from_raw_parts(right, FRAME));
+            ring.push(left, right);
+        }
+    }
+}
+
+/// `log_haptics`: one line per haptic sound the game mixes, as it ends.
+pub static LOG_BURSTS: AtomicBool = AtomicBool::new(false);
+
+/// A sound starts after 3 silent mixer frames (16 ms) and ends at the next 3.
+fn burst(left: &[f32], right: &[f32]) {
+    static STATE: Mutex<(u32, u32, f32, Option<Instant>)> = Mutex::new((u32::MAX, 0, 0.0, None));
+    let peak = left.iter().chain(right).fold(0f32, |m, s| m.max(s.abs()));
+    let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let (silent, frames, top, started) = &mut *s;
+    if peak > 1e-4 {
+        if *silent >= 3 {
+            *frames = 0;
+            *top = 0.0;
+            *started = Some(Instant::now());
+        }
+        *silent = 0;
+        *frames += 1;
+        *top = top.max(peak);
+    } else {
+        *silent = silent.saturating_add(1);
+        if *silent == 3 && *frames > 0 {
+            let ms = started.map_or(0, |t| t.elapsed().as_millis());
+            crate::log!("haptic sound: {ms} ms, {} mixer frames, peak {:.4}", *frames, *top);
         }
     }
 }

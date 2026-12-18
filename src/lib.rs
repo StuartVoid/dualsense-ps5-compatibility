@@ -148,6 +148,7 @@ fn place(base: usize, config: config::Config) {
     if config.speed_limiter {
         report("adaptive speed limiter", unsafe { limiter::install(base) });
     }
+    haptics::LOG_BURSTS.store(config.log_haptics, Ordering::Relaxed);
     if config.haptics || config.speaker {
         let mixer = haptics::install(base, config.haptics, gain_db, config.ps5_feel);
         let hooked = mixer.is_ok();

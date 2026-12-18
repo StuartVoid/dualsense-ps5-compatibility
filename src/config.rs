@@ -14,11 +14,13 @@ pub struct Config {
     pub speaker: bool,
     /// The speaker's sound, in percent of the game's level (0 to 100).
     pub speaker_volume: u8,
+    /// A log line for each haptic sound the game mixes.
+    pub log_haptics: bool,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { haptics: true, haptics_gain_db: None, ps5_feel: true, speed_limiter: false, speaker: true, speaker_volume: 100 }
+        Config { haptics: true, haptics_gain_db: None, ps5_feel: true, speed_limiter: false, speaker: true, speaker_volume: 100, log_haptics: false }
     }
 }
 
@@ -41,6 +43,7 @@ impl Config {
                 "ps5_feel" => c.ps5_feel = on,
                 "speed_limiter" => c.speed_limiter = on,
                 "speaker" => c.speaker = on,
+                "log_haptics" => c.log_haptics = on,
                 "speaker_volume" => {
                     if let Ok(v) = value.parse::<u32>() {
                         c.speaker_volume = v.min(100) as u8;
@@ -62,7 +65,7 @@ mod tests {
         let c = Config::parse("[dualsense-ps5]\nhaptics=0\n; speaker=0\nspeed_limiter=1\nhaptics_gain_db=40\n");
         assert_eq!(
             c,
-            Config { haptics: false, haptics_gain_db: Some(24.0), ps5_feel: true, speed_limiter: true, speaker: true, speaker_volume: 100 }
+            Config { haptics: false, haptics_gain_db: Some(24.0), ps5_feel: true, speed_limiter: true, speaker: true, speaker_volume: 100, log_haptics: false }
         );
         assert_eq!(Config::parse("haptics_gain_db=\n").haptics_gain_db, None);
     }
