@@ -365,6 +365,11 @@ pub fn drain_into(out: &mut [f32]) -> usize {
     n
 }
 
+/// Drops what waits.
+pub fn clear() {
+    lock(&RING).clear();
+}
+
 /// Samples waiting.
 pub fn queued() -> usize {
     lock(&RING).len()

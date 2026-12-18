@@ -1,16 +1,21 @@
 //! The layer's own DualSense reports (motors, adaptive triggers, light bar), seen on their way to the pad through
-//! the layer's `WriteFile`. While haptics sound, the motors and the two vibration-emulation bits are cleared from
-//! them: those bits put the pad in rumble mode, which mutes the haptics and the speaker. Everything else goes out as
-//! the layer sent it, so its trigger effects and light bar are never touched.
+//! the `WriteFile` its executable imports.
+//!
+//! A DualSense either rumbles (a report with the vibration-emulation bits) or plays haptics (an all-zero report puts
+//! it back), never both: rumble mode mutes the haptics and the speaker. So while haptics stream to a pad, the pad is
+//! never let into rumble mode. Every layer report goes out without those bits and without motors, and the motors
+//! are played in the haptics instead ([`motors`]), as the PS5 mixes rumble into them. Trigger effects and the light
+//! bar go through as the layer sent them.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{HIDD_ATTRIBUTES, HidD_GetAttributes};
-use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, GetLastError, HANDLE};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+use windows_sys::core::BOOL;
 
 use crate::reports::crc32;
 use crate::{haptics, hook, pad};
@@ -18,6 +23,8 @@ use crate::{haptics, hook, pad};
 type WriteFileFn = unsafe extern "system" fn(HANDLE, *const u8, u32, *mut u32, *mut OVERLAPPED) -> BOOL;
 
 static REAL: AtomicUsize = AtomicUsize::new(0);
+/// The motors the layer last asked for: heavy (left) in the high byte, light (right) in the low one.
+static MOTORS: AtomicU32 = AtomicU32::new(0);
 /// The last DualSense report the layer wrote, as it wrote it, and whether it was for Bluetooth.
 static LAST: Mutex<Option<(Vec<u8>, bool)>> = Mutex::new(None);
 
@@ -30,15 +37,17 @@ fn flags_at(report: &[u8]) -> Option<(usize, bool)> {
     }
 }
 
-/// `report` without motors or vibration-emulation bits (on Bluetooth with its CRC made again); `None` when it has
-/// neither bit.
-pub fn quiet(report: &[u8]) -> Option<Vec<u8>> {
+/// The layer's motors, 0 to 1: (heavy, light).
+pub fn motors() -> (f32, f32) {
+    let m = MOTORS.load(Ordering::Relaxed);
+    (f32::from((m >> 8) as u8) / 255.0, f32::from(m as u8) / 255.0)
+}
+
+/// `report` with the flag bits in `clear` and the motors cleared (on Bluetooth with its CRC made again).
+fn without(report: &[u8], clear: u8) -> Option<Vec<u8>> {
     let (at, bluetooth) = flags_at(report)?;
-    if report[at] & 0x03 == 0 {
-        return None;
-    }
     let mut r = report.to_vec();
-    r[at] &= !0x03;
+    r[at] &= !clear;
     r[at + 2] = 0;
     r[at + 3] = 0;
     if bluetooth {
@@ -46,6 +55,11 @@ pub fn quiet(report: &[u8]) -> Option<Vec<u8>> {
         r[74..78].copy_from_slice(&crc.to_le_bytes());
     }
     Some(r)
+}
+
+/// `report` without motors or vibration-emulation bits.
+pub fn quiet(report: &[u8]) -> Option<Vec<u8>> {
+    without(report, 0x03)
 }
 
 fn is_dualsense(handle: HANDLE) -> bool {
@@ -62,11 +76,16 @@ unsafe extern "system" fn write_file(h: HANDLE, buf: *const u8, len: u32, writte
     if !buf.is_null() && len >= 48 {
         // SAFETY: the caller's buffer of `len` bytes.
         let report = unsafe { std::slice::from_raw_parts(buf, len as usize) };
-        if let Some((_, bluetooth)) = flags_at(report)
+        if let Some((at, bluetooth)) = flags_at(report)
             && is_dualsense(h)
         {
+            // A report without the bits leaves the motors off.
+            let on = report[at] & 0x03 != 0;
+            let (heavy, light) = if on { (report[at + 3], report[at + 2]) } else { (0, 0) };
+            MOTORS.store(u32::from(heavy) << 8 | u32::from(light), Ordering::Relaxed);
             *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((report.to_vec(), bluetooth));
-            if haptics::playing()
+            if haptics::streaming()
+                && on
                 && let Some(q) = quiet(report)
             {
                 // SAFETY: the caller's arguments, with our buffer.
@@ -78,7 +97,7 @@ unsafe extern "system" fn write_file(h: HANDLE, buf: *const u8, len: u32, writte
     unsafe { real(h, buf, len, written, ov) }
 }
 
-/// Writes `r`, which is gone when this returns, so an overlapped write is waited for (at most 1 s) first.
+/// Writes `r`, which is gone when this returns, so an overlapped write is waited for (at most 100 ms) first.
 unsafe fn write_now(real: WriteFileFn, h: HANDLE, r: &[u8], written: *mut u32, ov: *mut OVERLAPPED) -> BOOL {
     // SAFETY: the caller's handle and overlapped, our buffer.
     unsafe {
@@ -87,7 +106,7 @@ unsafe fn write_now(real: WriteFileFn, h: HANDLE, r: &[u8], written: *mut u32, o
             return ok;
         }
         let mut n = 0;
-        if GetOverlappedResultEx(h, ov, &mut n, 1000, 0) != 0 {
+        if GetOverlappedResultEx(h, ov, &mut n, 100, 0) != 0 {
             if !written.is_null() {
                 *written = n;
             }
@@ -99,15 +118,21 @@ unsafe fn write_now(real: WriteFileFn, h: HANDLE, r: &[u8], written: *mut u32, o
     }
 }
 
-/// When haptics start sounding, the layer's last report again without its vibration bits (the pad leaves rumble
-/// mode); when they stop, as the layer sent it (its motors run again). Nothing before the layer wrote one.
-pub fn sounding_changed(now: bool) {
+/// When a haptics stream ends: the layer's last report again, if its motors run (the pad rumbles again), without
+/// its trigger effects (they are on the pad already).
+pub fn stream_ended() {
     let Some((report, bluetooth)) = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
         return;
     };
-    let report = if now { quiet(&report) } else { Some(report) };
-    if let Some(report) = report {
-        pad::send_raw(bluetooth, &report);
+    let Some((at, _)) = flags_at(&report) else { return };
+    if report[at] & 0x03 != 0 && (report[at + 2] != 0 || report[at + 3] != 0) {
+        let mut r = report;
+        r[at] &= !0x0C;
+        if bluetooth {
+            let crc = crc32(&[&[0xA2], &r[..74]]);
+            r[74..78].copy_from_slice(&crc.to_le_bytes());
+        }
+        pad::send_raw(bluetooth, &r);
     }
 }
 
@@ -139,15 +164,28 @@ pub fn install() -> hook::Result {
                 }
                 let name = std::ffi::CStr::from_ptr((exe + thunk as u32 as usize + 2) as *const _);
                 if name.to_bytes() == b"WriteFile" {
-                    let slot = exe + slots + i * 8;
-                    let old = *(slot as *const usize);
-                    REAL.store(old, Ordering::Release);
-                    return hook::patch(slot, &old.to_le_bytes(), &(write_file as WriteFileFn as usize).to_le_bytes());
+                    return place(exe + slots + i * 8);
                 }
             }
             desc += 20;
         }
     }
+}
+
+/// The import slot is read-only once Windows filled it: made writable for the one store, then put back.
+unsafe fn place(slot: usize) -> hook::Result {
+    // SAFETY: a slot of the main module's import table.
+    unsafe {
+        let mut was = 0;
+        if VirtualProtect(slot as *const _, 8, PAGE_READWRITE, &mut was) == 0 {
+            return Err(format!("{slot:#x} could not be made writable ({})", GetLastError()));
+        }
+        let cell = &*(slot as *const AtomicUsize);
+        REAL.store(cell.load(Ordering::Acquire), Ordering::Release);
+        cell.store(write_file as WriteFileFn as usize, Ordering::Release);
+        VirtualProtect(slot as *const _, 8, was, &mut was);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -162,8 +200,6 @@ mod tests {
         let q = quiet(&usb).unwrap();
         assert_eq!(&q[..5], &[0x02, 0x0C, 0x15, 0, 0]);
         assert_eq!(q[11], 0x21);
-        usb[1] = 0x0C;
-        assert!(quiet(&usb).is_none());
 
         let mut bt = vec![0u8; 78];
         bt[..7].copy_from_slice(&[0x31, 0, 0x10, 0x07, 0x04, 0x40, 0x40]);
@@ -171,5 +207,20 @@ mod tests {
         assert_eq!(&q[3..7], &[0x04, 0x04, 0, 0]);
         assert_eq!(q[74..78], crc32(&[&[0xA2], &q[..74]]).to_le_bytes());
         assert!(quiet(&[0x05; 48]).is_none());
+    }
+
+    #[test]
+    fn the_write_file_slot_is_replaced_in_a_read_only_page() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READONLY, VirtualAlloc};
+        // SAFETY: a page of ours.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) as usize;
+            *(page as *mut usize) = 0x1234;
+            let mut was = 0;
+            VirtualProtect(page as *const _, 4096, PAGE_READONLY, &mut was);
+            place(page).unwrap();
+            assert_eq!(*(page as *const usize), write_file as WriteFileFn as usize);
+            assert_eq!(REAL.load(Ordering::Relaxed), 0x1234);
+        }
     }
 }

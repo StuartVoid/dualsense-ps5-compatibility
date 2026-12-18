@@ -124,6 +124,15 @@ pub fn speaker(on: bool) {
     }
 }
 
+/// Puts the pads on one link in haptics mode: an all-zero report (but the player light), which leaves rumble mode.
+/// Sent once as a haptics stream starts.
+pub fn to_haptics(bluetooth: bool) {
+    let pads: Vec<_> = lock().iter().filter(|p| p.bluetooth == bluetooth).cloned().collect();
+    for pad in pads {
+        pad.send(&state_report(pad.bluetooth, pad.length, Audio::Untouched, PLAYER_ONE.load(Ordering::Relaxed)));
+    }
+}
+
 /// Sends a report of the layer's to the pads on one link, sized as each takes them.
 pub fn send_raw(bluetooth: bool, report: &[u8]) {
     let pads: Vec<_> = lock().iter().filter(|p| p.bluetooth == bluetooth).cloned().collect();
@@ -158,11 +167,11 @@ fn changed() {
 }
 
 /// Waits until the pads may have changed since `seen` (a value this returned before; 0 at first), and returns the
-/// new value. Without Windows' notifications, returns after a few seconds anyway.
-pub fn wait_change(seen: u64) -> u64 {
+/// new value. With `timeout`, or without Windows' notifications, returns after a few seconds anyway.
+pub fn wait_change(seen: u64, timeout: bool) -> u64 {
     let guard = CHANGED.0.lock().unwrap_or_else(|e| e.into_inner());
     let still = |now: &mut u64| *now == seen;
-    let guard = if NOTIFIED.load(Ordering::Relaxed) {
+    let guard = if NOTIFIED.load(Ordering::Relaxed) && !timeout {
         CHANGED.1.wait_while(guard, still).unwrap_or_else(|e| e.into_inner())
     } else {
         CHANGED.1.wait_timeout_while(guard, Duration::from_secs(3), still).unwrap_or_else(|e| e.into_inner()).0
@@ -208,7 +217,7 @@ pub fn watch(player_one: bool) {
                 std::thread::sleep(Duration::from_millis(500));
                 scan();
             }
-            seen = wait_change(seen);
+            seen = wait_change(seen, false);
         }
     });
 }

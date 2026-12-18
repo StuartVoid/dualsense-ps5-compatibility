@@ -43,10 +43,22 @@ pub extern "C" fn dualsense_ps5_streaming() -> u8 {
     haptics::streaming().into()
 }
 
-/// For the layer: 1 while those haptics sound (its motors should then be still).
+/// For the layer: 0. It used to be 1 while haptics sounded, for the layer to still its motors; the mod now plays
+/// them in the haptics, so a layer's motors are welcome at any time.
 #[unsafe(no_mangle)]
 pub extern "C" fn dualsense_ps5_playing() -> u8 {
-    haptics::playing().into()
+    0
+}
+
+/// 1.0.0's names of the two above.
+#[unsafe(no_mangle)]
+pub extern "C" fn dualsense_ps5_bt_streaming() -> u8 {
+    dualsense_ps5_streaming()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dualsense_ps5_bt_playing() -> u8 {
+    0
 }
 
 /// For the layer: 1 when the PS5 feel is on (light bar dark until the game sets a colour, as on the PS5).
@@ -95,7 +107,7 @@ fn start(dir: PathBuf, ini: bool, config: config::Config) {
     log!("dualsense-ps5 {}: {config:?}{}", env!("CARGO_PKG_VERSION"), if ini { "" } else { " (no ini, defaults)" });
     if config.haptics || config.speaker {
         match layer::install() {
-            Ok(()) => log!("layer's DualSense reports: their rumble bits are cleared while haptics sound"),
+            Ok(()) => log!("layer's DualSense reports: seen; while haptics stream, their motors play in the haptics"),
             Err(e) => log!("layer's DualSense reports: not seen: {e}"),
         }
     }

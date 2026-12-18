@@ -62,11 +62,38 @@ pub fn playing() -> bool {
     PLAYING.load(Ordering::Acquire)
 }
 
-/// Whether the actuators sound now. On a change, the layer's last report goes to the pad again: without its
-/// vibration bits when they start (a DualSense in rumble mode mutes the haptics), as it was when they stop.
+/// Whether the game's haptics sound now (not counting the layer's motors).
 fn sounding(now: bool) {
-    if PLAYING.swap(now, Ordering::AcqRel) != now {
-        crate::layer::sounding_changed(now);
+    PLAYING.store(now, Ordering::Release);
+}
+
+/// The layer's motors as haptics: the heavy one a low hum on the left actuator, the light one a higher hum on the
+/// right, as the PS5 mixes rumble into the haptics (a DualSense cannot rumble while it plays them).
+struct Hum {
+    t: u32,
+}
+
+impl Hum {
+    const HEAVY_HZ: f32 = 60.0;
+    const LIGHT_HZ: f32 = 160.0;
+    const LEVEL: f32 = 0.5;
+
+    /// Adds the hum to `frames`, scaled by `scale` (one over the gain the frames get next); whether it hums.
+    fn add(&mut self, frames: &mut [[f32; 2]], scale: f32) -> bool {
+        let (heavy, light) = crate::layer::motors();
+        if heavy == 0.0 && light == 0.0 {
+            self.t = 0;
+            return false;
+        }
+        let step = std::f32::consts::TAU / RATE as f32;
+        for frame in frames {
+            let t = self.t as f32 * step;
+            frame[0] += heavy * Self::LEVEL * scale * (Self::HEAVY_HZ * t).sin();
+            frame[1] += light * Self::LEVEL * scale * (Self::LIGHT_HZ * t).sin();
+            // Both hums repeat whole every 50 ms (3 and 8 cycles).
+            self.t = (self.t + 1) % (RATE / 20);
+        }
+        true
     }
 }
 
@@ -281,8 +308,9 @@ mod player {
             if let Some(ring) = lock().as_mut() {
                 ring.len = 0;
             }
-            // Until a pad comes or goes. A USB pad's audio endpoint can appear a little after its HID device.
-            seen = pad::wait_change(seen);
+            // Until a pad comes or goes. While one is here and not played on (its USB audio endpoint can come
+            // after its HID device, or go away and come back with Windows' audio), a look every 3 s as well.
+            seen = pad::wait_change(seen, pad::present());
             std::thread::sleep(Duration::from_millis(500));
         }
     }
@@ -306,6 +334,7 @@ mod player {
     impl Streaming {
         fn new() -> Streaming {
             STREAMING.store(true, Ordering::Release);
+            pad::to_haptics(false);
             Streaming
         }
     }
@@ -313,6 +342,7 @@ mod player {
         fn drop(&mut self) {
             PLAYING.store(false, Ordering::Release);
             STREAMING.store(false, Ordering::Release);
+            crate::layer::stream_ended();
         }
     }
 
@@ -333,10 +363,13 @@ mod player {
         const HOLD: u32 = 24;
         crate::log!("haptics: playing over Bluetooth");
         STREAMING.store(true, Ordering::Release);
+        pad::to_haptics(true);
+        let mut hum = Hum { t: 0 };
         let _routed = Routed::new();
         let mut next = Instant::now();
         let (mut counter, mut quiet, mut failed, mut ticks) = (0u8, u32::MAX, 0u32, 0u32);
         let mut flowing = false;
+        let mut felt_quiet = u32::MAX;
         let mut frames = [[0f32; 2]; BT_BLOCK];
         while failed < 20 {
             let now = Instant::now();
@@ -359,13 +392,17 @@ mod player {
                 if flowing { ring.pop_into(&mut frames) } else { 0 }
             };
             frames[got..].fill([0.0; 2]);
-            let samples = bluetooth_samples(&mut band, &frames, f32::from_bits(GAIN.load(Ordering::Relaxed)));
+            let felt = frames.iter().any(|f| f[0] != 0.0 || f[1] != 0.0);
+            let gain = f32::from_bits(GAIN.load(Ordering::Relaxed));
+            hum.add(&mut frames, 1.0 / gain);
+            let samples = bluetooth_samples(&mut band, &frames, gain);
             voiced = speaker::routed() && speaker::queued() >= if voiced { 1 } else { BT_BLOCK * 3 / 2 };
             let heard = if voiced { speaker::drain_into(&mut spoken) } else { 0 };
             spoken[heard..].fill(0.0);
             hushed = if spoken.iter().any(|&s| s.abs() > 1.0 / 32768.0) { 0 } else { hushed.saturating_add(1) };
             quiet = if samples.iter().any(|&s| s != 0) { 0 } else { quiet.saturating_add(1) };
-            sounding(quiet < HOLD);
+            felt_quiet = if felt { 0 } else { felt_quiet.saturating_add(1) };
+            sounding(felt_quiet < HOLD);
             let mut opus = [0u8; 200];
             let speaking =
                 hushed <= TAIL && encoder.as_mut().is_some_and(|e| e.encode(&speaker_frame(&spoken), &mut opus) == Some(200));
@@ -382,6 +419,7 @@ mod player {
         }
         PLAYING.store(false, Ordering::Release);
         STREAMING.store(false, Ordering::Release);
+        crate::layer::stream_ended();
         if failed >= 20 {
             crate::log!("haptics: the Bluetooth pad stopped taking haptics reports");
         }
@@ -459,6 +497,9 @@ mod player {
             let _streaming = Streaming::new();
             let mut last_felt = None::<Instant>;
             let mut voiced = false;
+            let mut hum = Hum { t: 0 };
+            // Mixer frames since speech last came in, while too little of it waits to start.
+            let mut stale = 0u32;
             let mut band = Band::new();
             let mut mono = vec![0f32; size as usize];
             crate::log!("haptics: playing on {name} over USB ({channels} channels, {rate} Hz, {bits}-bit)");
@@ -475,6 +516,13 @@ mod player {
                 // Speech once a frame and a half is waiting, so one late mixer frame leaves no gap in it.
                 let queued = speaker::queued();
                 voiced = queued >= if voiced { 1 } else { FRAME * 3 / 2 };
+                // A remnant too short to start, left by the end of a call, is dropped once nothing follows it
+                // (~30 ms), or it would open the next call.
+                stale = if voiced || queued == 0 { 0 } else { stale + 1 };
+                if stale > 10 {
+                    speaker::clear();
+                    stale = 0;
+                }
                 let felt = {
                     let mut guard = lock();
                     let Some(ring) = guard.as_mut() else { return Ok(()) };
@@ -491,7 +539,9 @@ mod player {
                 }
                 // Sounding while anything was felt in the last quarter second.
                 sounding(last_felt.is_some_and(|t| t.elapsed() < Duration::from_millis(250)));
-                let got = felt.max(heard);
+                let (heavy, light) = crate::layer::motors();
+                let humming = heavy != 0.0 || light != 0.0;
+                let got = felt.max(heard).max(if humming { want } else { 0 });
                 if got == 0 {
                     // Let the endpoint run dry (it plays silence) rather than add latency.
                     continue;
@@ -499,6 +549,7 @@ mod player {
                 let data = render.GetBuffer(got as u32)?;
                 let mut gain = f32::from_bits(GAIN.load(Ordering::Relaxed));
                 frames[felt..got].fill([0.0; 2]);
+                hum.add(&mut frames[..got], 1.0 / gain);
                 if BAND.load(Ordering::Relaxed) {
                     for frame in &mut frames[..got] {
                         *frame = band.push([frame[0] * gain, frame[1] * gain]);
