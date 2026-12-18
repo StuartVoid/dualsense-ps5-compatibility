@@ -1,0 +1,22 @@
+name: Feature request
+description: Something the PS5 build does with a DualSense that the mod does not do yet.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What the PS5 build does
+      description: Where in the game, and what you feel, hear or see on a PS5.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: What happens with the mod
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: How to check it
+      description: A video, a save point or the steps to reach it on a PS5, if you have them.

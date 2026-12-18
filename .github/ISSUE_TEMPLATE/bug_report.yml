@@ -1,0 +1,81 @@
+name: Bug report
+description: Something the mod does wrong, or does not do.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The log is the most useful part: `mods\dualsense-ps5.log`, written fresh each time the game starts. Send the log from the session where it went wrong.
+  - type: input
+    id: version
+    attributes:
+      label: Mod version
+      description: The first line of the log says it, e.g. `dualsense-ps5 1.0.3`.
+      placeholder: "1.0.3"
+    validations:
+      required: true
+  - type: input
+    id: layer
+    attributes:
+      label: Layer and its version
+      description: The program that runs the game's Xbox build on PC.
+      placeholder: "VODKA 0.7.7, larp ..., VIctory ..., darner ..."
+    validations:
+      required: true
+  - type: dropdown
+    id: link
+    attributes:
+      label: Connection
+      options:
+        - USB
+        - Bluetooth
+        - Both
+    validations:
+      required: true
+  - type: dropdown
+    id: pad
+    attributes:
+      label: Controller
+      options:
+        - DualSense
+        - DualSense Edge
+    validations:
+      required: true
+  - type: checkboxes
+    id: area
+    attributes:
+      label: What is affected
+      options:
+        - label: Haptics
+        - label: Rumble
+        - label: Speaker (phone, calls, police radio)
+        - label: Adaptive triggers
+        - label: Light bar or player light
+        - label: Adaptive Speed Limiter
+        - label: The game does not start, or crashes
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you felt or heard, and what you expected instead. Where in the game, and does it happen every time?
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: dualsense-ps5.log
+      description: Paste the whole file.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: ini
+    attributes:
+      label: dualsense-ps5.ini
+      description: Paste it if you changed anything in it.
+      render: ini
+  - type: textarea
+    id: other
+    attributes:
+      label: Other mods and tools
+      description: Other mods in the `mods` folder, and programs that also talk to the controller (Steam Input, DS4Windows, DSX, ...).
