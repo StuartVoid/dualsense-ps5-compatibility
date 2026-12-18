@@ -17,6 +17,7 @@ Status: first release. All its tests pass, but it has not yet been tried in game
 
 - GTA VI, Xbox Series build 1.0.2.1 (PC), on a layer as above.
 - A DualSense (or DualSense Edge), over USB or Bluetooth, on Windows 10 or 11.
+- Nothing else: the C runtime is inside the DLL, so no Visual C++ Redistributable is needed.
 
 ## Features
 
@@ -42,21 +43,24 @@ Settings are in `dualsense-ps5.ini`. Delete the DLL to uninstall.
 
 - The game's own vibration setting is not read. Turn `haptics` off in the ini instead.
 - The light bar stays your layer's.
-- A layer's rumble reports put the pad in rumble mode, which mutes the haptics and the speaker. While haptics
-  sound, the mod clears the two vibration bits and the motors from the layer's own reports as they go to the pad;
-  their trigger effects and light bar go through unchanged. It sees them through the `WriteFile` the layer's
-  executable imports. A layer that writes to the pad some other way still wins (see For layer authors).
+- A DualSense either rumbles or plays haptics, not both: rumble mode mutes the haptics and the speaker. While
+  haptics stream, the mod takes the motors out of the layer's own reports as they go to the pad and plays them in
+  the haptics instead, as a low hum on the left actuator (heavy motor) and a higher one on the right (light motor),
+  as the PS5 mixes rumble into its haptics. Trigger effects and the light bar go through unchanged. The mod sees
+  the reports through the `WriteFile` the layer's executable imports; a layer that writes to the pad some other
+  way can still put it in rumble mode.
 - Every hook checks the game code it replaces first. On another build, or where another mod already changed that
   code, that part is skipped and the log says so.
 
 ## For layer authors
 
-The DLL exports three `extern "C" fn() -> u8` a layer can ask, through `GetModuleHandleW("dualsense-ps5.dll")` and
+The DLL exports these `extern "C" fn() -> u8` a layer can ask, through `GetModuleHandleW("dualsense-ps5.dll")` and
 `GetProcAddress`:
 
-- `dualsense_ps5_streaming`: haptics are streaming to a pad, over USB or Bluetooth. Your DualSense reports should
-  then leave the two vibration-emulation bits clear while your motors are still.
-- `dualsense_ps5_playing`: those haptics are sounding. Your motors should then be still.
+- `dualsense_ps5_streaming`: haptics are streaming to a pad, over USB or Bluetooth. Nothing to do: the mod
+  already plays your motors in the haptics.
+- `dualsense_ps5_playing`: always 0 since 1.0.3 (it used to ask you to still your motors while haptics sounded).
+  `dualsense_ps5_bt_streaming` and `dualsense_ps5_bt_playing` are 1.0.0's names for these two.
 - `dualsense_ps5_feel`: the PS5 feel is on. On the PS5, the light bar is dark until the game sets a colour.
 
 ## Build
