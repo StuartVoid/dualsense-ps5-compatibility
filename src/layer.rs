@@ -84,6 +84,13 @@ unsafe extern "system" fn write_file(h: HANDLE, buf: *const u8, len: u32, writte
             let (heavy, light) = if on { (report[at + 3], report[at + 2]) } else { (0, 0) };
             MOTORS.store(u32::from(heavy) << 8 | u32::from(light), Ordering::Relaxed);
             *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((report.to_vec(), bluetooth));
+            if haptics::LOG_BURSTS.load(std::sync::atomic::Ordering::Relaxed) {
+                crate::log!(
+                    "layer report: flags {:02x} {:02x}, motors heavy {} light {}{}",
+                    report[at], report[at + 1], heavy, light,
+                    if haptics::streaming() && on { " (sent without rumble)" } else { "" }
+                );
+            }
             if haptics::streaming()
                 && on
                 && let Some(q) = quiet(report)

@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. The log is the most useful part: `mods\dualsense-ps5.log`, written fresh each time the game starts. Send the log from the session where it went wrong.
+        Thanks for reporting. The log is the most useful part: `mods\dualsense-ps5.log`, written fresh each time the game starts. Send the log from the session where it went wrong. For haptics or rumble problems, set `log_haptics=1` in `dualsense-ps5.ini` first: the log then shows each haptic sound.
   - type: input
     id: version
     attributes:

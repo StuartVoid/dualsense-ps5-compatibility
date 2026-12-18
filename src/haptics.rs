@@ -109,6 +109,7 @@ impl Ring {
         let cap = self.data.len();
         for (&l, &r) in left.iter().zip(right) {
             if self.len == cap {
+                note_drop(&self.data[self.start..self.start + 1]);
                 self.start = (self.start + 1) % cap;
                 self.len -= 1;
             }
@@ -131,9 +132,31 @@ impl Ring {
     /// Drops the oldest frames beyond `max`, so latency stays bounded when the mixer runs a little fast.
     fn trim(&mut self, max: usize) {
         if self.len > max {
-            self.start = (self.start + self.len - max) % self.data.len();
+            let cap = self.data.len();
+            for i in 0..self.len - max {
+                note_drop(&self.data[(self.start + i) % cap..][..1]);
+            }
+            self.start = (self.start + self.len - max) % cap;
             self.len = max;
         }
+    }
+}
+
+/// `log_haptics`: frames dropped from the ring, and how many of them had sound.
+static DROPPED: AtomicUsize = AtomicUsize::new(0);
+static DROPPED_LOUD: AtomicUsize = AtomicUsize::new(0);
+
+fn note_drop(frames: &[[f32; 2]]) {
+    DROPPED.fetch_add(frames.len(), Ordering::Relaxed);
+    let loud = frames.iter().filter(|f| f[0].abs() > 1e-4 || f[1].abs() > 1e-4).count();
+    DROPPED_LOUD.fetch_add(loud, Ordering::Relaxed);
+}
+
+/// Logs what was dropped since the last call, if any had sound.
+fn report_drops() {
+    if LOG_BURSTS.load(Ordering::Relaxed) && DROPPED_LOUD.load(Ordering::Relaxed) > 0 {
+        let (all, loud) = (DROPPED.swap(0, Ordering::Relaxed), DROPPED_LOUD.swap(0, Ordering::Relaxed));
+        crate::log!("haptics ring: dropped {all} frames, {loud} of them with sound");
     }
 }
 
@@ -247,24 +270,32 @@ pub static LOG_BURSTS: AtomicBool = AtomicBool::new(false);
 
 /// A sound starts after 3 silent mixer frames (16 ms) and ends at the next 3.
 fn burst(left: &[f32], right: &[f32]) {
-    static STATE: Mutex<(u32, u32, f32, Option<Instant>)> = Mutex::new((u32::MAX, 0, 0.0, None));
-    let peak = left.iter().chain(right).fold(0f32, |m, s| m.max(s.abs()));
+    static STATE: Mutex<(u32, u32, [f32; 2], [f32; 2], Option<Instant>)> = Mutex::new((u32::MAX, 0, [0.0; 2], [0.0; 2], None));
+    let peak = |c: &[f32]| c.iter().fold(0f32, |m, s| m.max(s.abs()));
+    let mean = |c: &[f32]| c.iter().sum::<f32>() / c.len() as f32;
+    let (l, r) = (peak(left), peak(right));
     let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let (silent, frames, top, started) = &mut *s;
-    if peak > 1e-4 {
+    let (silent, frames, top, dc, started) = &mut *s;
+    if l.max(r) > 1e-4 {
         if *silent >= 3 {
             *frames = 0;
-            *top = 0.0;
+            *top = [0.0; 2];
+            *dc = [0.0; 2];
             *started = Some(Instant::now());
         }
         *silent = 0;
         *frames += 1;
-        *top = top.max(peak);
+        *top = [top[0].max(l), top[1].max(r)];
+        *dc = [dc[0] + mean(left), dc[1] + mean(right)];
     } else {
         *silent = silent.saturating_add(1);
         if *silent == 3 && *frames > 0 {
             let ms = started.map_or(0, |t| t.elapsed().as_millis());
-            crate::log!("haptic sound: {ms} ms, {} mixer frames, peak {:.4}", *frames, *top);
+            let n = *frames as f32;
+            crate::log!(
+                "haptic sound: {ms} ms, {} mixer frames, peak left {:.3} right {:.3}, mean left {:+.3} right {:+.3}",
+                *frames, top[0], top[1], dc[0] / n, dc[1] / n
+            );
         }
     }
 }
@@ -418,6 +449,7 @@ mod player {
                 let mut guard = lock();
                 let Some(ring) = guard.as_mut() else { break };
                 ring.trim(BACKLOG);
+                report_drops();
                 // A block and a half before starting, so one late mixer frame leaves no gap.
                 flowing = ring.len >= if flowing { 1 } else { BT_BLOCK * 3 / 2 };
                 if flowing { ring.pop_into(&mut frames) } else { 0 }
@@ -437,9 +469,8 @@ mod player {
             let mut opus = [0u8; 200];
             let speaking =
                 hushed <= TAIL && encoder.as_mut().is_some_and(|e| e.encode(&speaker_frame(&spoken), &mut opus) == Some(200));
-            if quiet > TAIL && !speaking {
-                continue;
-            }
+            // Silent reports go on between sounds, as a USB stream does: a pad whose reports stopped loses
+            // the start of the next sound (a short one, a menu tick, entirely).
             let report = if speaking {
                 speaker_report(counter, &samples, &opus, pad.length)
             } else {
@@ -558,6 +589,7 @@ mod player {
                     let mut guard = lock();
                     let Some(ring) = guard.as_mut() else { return Ok(()) };
                     ring.trim(BACKLOG);
+                    report_drops();
                     // Both streams share the frames: as many of each, or one would get silence put in the middle.
                     if voiced && ring.len > 0 {
                         want = want.min(ring.len).min(queued);
