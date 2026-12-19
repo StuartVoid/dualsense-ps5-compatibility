@@ -1,10 +1,10 @@
 [package]
 name = "dualsense-ps5"
-version = "1.0.4"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
-description = "The PS5 build's DualSense behaviour for GTA VI's Xbox build 1.0.2.1 on PC: haptics, speaker, motor levels, engine haptics, Adaptive Speed Limiter."
+description = "The PS5 build's DualSense behaviour for GTA VI's Xbox build 1.0.2.1 on PC: haptics, speaker, motor levels, engine haptics, Adaptive Speed Limiter, light bar indicator."
 publish = false
 build = "build.rs"
 

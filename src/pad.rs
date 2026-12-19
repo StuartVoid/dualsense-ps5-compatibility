@@ -70,9 +70,9 @@ impl Pad {
     }
 
     fn send_state(&self, audio: Audio) {
-        let player_one = PLAYER_ONE.load(Ordering::Relaxed);
-        if audio != Audio::Untouched || player_one {
-            self.send(&state_report(self.bluetooth, self.length, audio, player_one));
+        let lights = crate::lights::current();
+        if audio != Audio::Untouched || lights != crate::lights::Shown::default() {
+            self.send(&state_report(self.bluetooth, self.length, audio, lights));
         }
     }
 }
@@ -89,7 +89,6 @@ impl Drop for Pad {
 
 static PADS: Mutex<Vec<Arc<Pad>>> = Mutex::new(Vec::new());
 static PRESENT: AtomicBool = AtomicBool::new(false);
-static PLAYER_ONE: AtomicBool = AtomicBool::new(false);
 /// The audio the pads were last told ([`Audio`] as u8), and whether the speaker ever played.
 static AUDIO: AtomicU8 = AtomicU8::new(0);
 static EVER: AtomicBool = AtomicBool::new(false);
@@ -129,11 +128,19 @@ pub fn speaker(on: bool) {
 pub fn to_haptics(bluetooth: bool) {
     let pads: Vec<_> = lock().iter().filter(|p| p.bluetooth == bluetooth).cloned().collect();
     for pad in pads {
-        pad.send(&state_report(pad.bluetooth, pad.length, Audio::Untouched, PLAYER_ONE.load(Ordering::Relaxed)));
+        pad.send(&state_report(pad.bluetooth, pad.length, Audio::Untouched, crate::lights::current()));
     }
 }
 
 /// Sends a report of the layer's to the pads on one link, sized as each takes them.
+/// The light bar and player lights to every pad, on their own.
+pub fn send_lights(lights: crate::lights::Shown) {
+    let pads: Vec<_> = lock().clone();
+    for pad in pads {
+        pad.send(&state_report(pad.bluetooth, pad.length, Audio::Untouched, lights));
+    }
+}
+
 pub fn send_raw(bluetooth: bool, report: &[u8]) {
     let pads: Vec<_> = lock().iter().filter(|p| p.bluetooth == bluetooth).cloned().collect();
     for pad in pads {
@@ -150,7 +157,7 @@ pub fn release() {
     {
         for pad in pads.iter() {
             if pad.writing.try_lock().is_ok() {
-                pad.send(&state_report(pad.bluetooth, pad.length, Audio::Restored, false));
+                pad.send(&state_report(pad.bluetooth, pad.length, Audio::Restored, crate::lights::Shown::default()));
             }
         }
     }
@@ -193,7 +200,7 @@ unsafe extern "system" fn device_event(
 
 /// Looks for pads now, then each time a HID device comes or goes, for good.
 pub fn watch(player_one: bool) {
-    PLAYER_ONE.store(player_one, Ordering::Relaxed);
+    crate::lights::set_feel(player_one);
     // SAFETY: a filter of ours for the HID interface class; the callback lives as long as the process, and so does
     // the registration (never undone).
     unsafe {

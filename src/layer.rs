@@ -91,10 +91,18 @@ unsafe extern "system" fn write_file(h: HANDLE, buf: *const u8, len: u32, writte
                     if haptics::streaming() && on { " (sent without rumble)" } else { "" }
                 );
             }
-            if haptics::streaming()
-                && on
-                && let Some(q) = quiet(report)
-            {
+            let mut out = if haptics::streaming() && on { quiet(report) } else { None };
+            // Ours (the light bar and player lights) over the layer's.
+            let lights = crate::lights::current();
+            if lights != crate::lights::Shown::default() {
+                let r = out.get_or_insert_with(|| report.to_vec());
+                crate::lights::apply(&mut r[at..], lights);
+                if bluetooth {
+                    let crc = crc32(&[&[0xA2], &r[..74]]);
+                    r[74..78].copy_from_slice(&crc.to_le_bytes());
+                }
+            }
+            if let Some(q) = out {
                 // SAFETY: the caller's arguments, with our buffer.
                 return unsafe { write_now(real, h, &q, written, ov) };
             }

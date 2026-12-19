@@ -69,10 +69,10 @@ pub enum Audio {
     Restored,
 }
 
-/// The state report (USB 0x02, Bluetooth 0x31) with `audio` and, with `player_one`, the player 1 light. No motor,
-/// trigger or light bar bit is set, and neither of the two vibration-emulation bits: the pad keeps its actuators for
+/// The state report (USB 0x02, Bluetooth 0x31) with `audio` and `lights` (light bar, player lights). No motor or
+/// trigger bit is set, and neither of the two vibration-emulation bits: the pad keeps its actuators for
 /// the haptics streamed to it.
-pub fn state_report(bluetooth: bool, length: usize, audio: Audio, player_one: bool) -> Vec<u8> {
+pub fn state_report(bluetooth: bool, length: usize, audio: Audio, lights: crate::lights::Shown) -> Vec<u8> {
     let mut r = vec![0u8; if bluetooth { 78 } else { length.max(48) }];
     let common = if bluetooth {
         r[0] = 0x31;
@@ -97,10 +97,7 @@ pub fn state_report(bluetooth: bool, length: usize, audio: Audio, player_one: bo
             e[7] &= !0x30;
         }
     }
-    if player_one {
-        e[1] |= 0x10;
-        e[43] = 0x04;
-    }
+    crate::lights::apply(e, lights);
     if bluetooth {
         let crc = crc32(&[&[0xA2], &r[..74]]);
         r[74..78].copy_from_slice(&crc.to_le_bytes());
@@ -142,12 +139,14 @@ mod tests {
 
     #[test]
     fn state_reports_set_only_audio_and_the_light() {
-        let r = state_report(true, 547, Audio::Speaker, true);
+        let one = crate::lights::Shown { rgb: None, leds: Some(0x04) };
+        let r = state_report(true, 547, Audio::Speaker, one);
         assert_eq!(r.len(), 547);
         assert_eq!((r[0], r[2], r[3], r[4], r[8], r[10], r[46]), (0x31, 0x10, 0xA0, 0x10, 0x64, 0x38, 0x04));
         assert_eq!(r[74..78], crc32(&[&[0xA2], &r[..74]]).to_le_bytes());
-        let r = state_report(false, 48, Audio::Restored, false);
+        let none = crate::lights::Shown::default();
+        let r = state_report(false, 48, Audio::Restored, none);
         assert_eq!((r[0], r[1], r[2], r[8]), (0x02, 0x80, 0, 0));
-        assert!(state_report(false, 64, Audio::Untouched, false)[1..].iter().all(|&b| b == 0));
+        assert!(state_report(false, 64, Audio::Untouched, none)[1..].iter().all(|&b| b == 0));
     }
 }

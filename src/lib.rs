@@ -7,10 +7,13 @@
 pub mod band;
 pub mod config;
 pub mod engine;
+pub mod game;
 pub mod haptics;
 pub mod hook;
 pub mod image;
+pub mod indicator;
 pub mod layer;
+pub mod lights;
 pub mod limiter;
 pub mod log;
 pub mod opus;
@@ -18,6 +21,7 @@ pub mod pad;
 pub mod reports;
 pub mod rumble;
 pub mod speaker;
+pub mod title;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,6 +71,13 @@ pub extern "C" fn dualsense_ps5_feel() -> u8 {
     FEEL.load(Ordering::Relaxed).into()
 }
 
+/// For the layer: 1 when this mod drives the light bar and player lights (the game's own PS5 colours, the indicator
+/// and the PS5 feel's dark bar); the layer then leaves them alone.
+#[unsafe(no_mangle)]
+pub extern "C" fn dualsense_ps5_lights() -> u8 {
+    1
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut core::ffi::c_void) -> i32 {
     match reason {
@@ -82,7 +93,8 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut core::ffi::
                 // SAFETY: two terminated names.
                 unsafe { SetEnvironmentVariableW(w("LARP_DS_HAPTICS").as_ptr(), w("0").as_ptr()) };
             }
-            std::thread::spawn(move || start(dir, ini.is_ok(), config));
+            let m = module as usize;
+            std::thread::spawn(move || start(m as HMODULE, dir, ini.is_ok(), config));
         }
         DLL_PROCESS_DETACH => pad::release(),
         _ => {}
@@ -102,16 +114,19 @@ fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-fn start(dir: PathBuf, ini: bool, config: config::Config) {
+fn start(module: HMODULE, dir: PathBuf, ini: bool, config: config::Config) {
     log::open(&dir.join("dualsense-ps5.log"));
     log!("dualsense-ps5 {}: {config:?}{}", env!("CARGO_PKG_VERSION"), if ini { "" } else { " (no ini, defaults)" });
-    if config.haptics || config.speaker {
+    if config.haptics || config.speaker || config.lights.on {
         match layer::install() {
             Ok(()) => log!("layer's DualSense reports: seen; while haptics stream, their motors play in the haptics"),
             Err(e) => log!("layer's DualSense reports: not seen: {e}"),
         }
     }
     pad::watch(config.ps5_feel);
+    if config.lights.on {
+        game::start(module, config.lights);
+    }
     let since = Instant::now();
     let base = loop {
         if let Some(base) = image::find() {
@@ -145,6 +160,7 @@ fn place(base: usize, config: config::Config) {
         report("shake and impact rumble", unsafe { rumble::install(base) });
         FEEL.store(true, Ordering::Relaxed);
     }
+    report("the game's light bar effects", unsafe { title::install(base) });
     if config.speed_limiter {
         report("adaptive speed limiter", unsafe { limiter::install(base) });
     }

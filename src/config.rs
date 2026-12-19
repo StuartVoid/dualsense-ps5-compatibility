@@ -16,11 +16,13 @@ pub struct Config {
     pub speaker_volume: u8,
     /// A log line for each haptic sound the game mixes.
     pub log_haptics: bool,
+    /// The light bar and player lights (`indicator.rs`).
+    pub lights: crate::indicator::Settings,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { haptics: true, haptics_gain_db: None, ps5_feel: true, speed_limiter: false, speaker: true, speaker_volume: 100, log_haptics: false }
+        Config { haptics: true, haptics_gain_db: None, ps5_feel: true, speed_limiter: false, speaker: true, speaker_volume: 100, log_haptics: false, lights: Default::default() }
     }
 }
 
@@ -44,6 +46,34 @@ impl Config {
                 "speed_limiter" => c.speed_limiter = on,
                 "speaker" => c.speaker = on,
                 "log_haptics" => c.log_haptics = on,
+                "lightbar" => c.lights.on = on,
+                "lightbar_base" => {
+                    use crate::indicator::Base;
+                    c.lights.base = match value.to_ascii_lowercase().as_str() {
+                        "stamina" => Base::Stamina,
+                        "game" => Base::Game,
+                        _ => Base::Health,
+                    }
+                }
+                "lightbar_wanted" => {
+                    use crate::indicator::Wanted;
+                    c.lights.wanted = match value.to_ascii_lowercase().as_str() {
+                        "off" | "0" => Wanted::Off,
+                        "stars" => Wanted::Stars,
+                        _ => Wanted::Police,
+                    }
+                }
+                "lightbar_police" => c.lights.blue_off = value.eq_ignore_ascii_case("blue_off"),
+                "lightbar_stealth" => c.lights.stealth = on,
+                "lightbar_fuel" => c.lights.fuel = on,
+                "player_lights" => {
+                    use crate::indicator::Leds;
+                    c.lights.leds = match value.to_ascii_lowercase().as_str() {
+                        "off" | "0" => Leds::Off,
+                        "wanted" => Leds::Wanted,
+                        _ => Leds::Ammo,
+                    }
+                }
                 "speaker_volume" => {
                     if let Ok(v) = value.parse::<u32>() {
                         c.speaker_volume = v.min(100) as u8;
@@ -65,8 +95,10 @@ mod tests {
         let c = Config::parse("[dualsense-ps5]\nhaptics=0\n; speaker=0\nspeed_limiter=1\nhaptics_gain_db=40\n");
         assert_eq!(
             c,
-            Config { haptics: false, haptics_gain_db: Some(24.0), ps5_feel: true, speed_limiter: true, speaker: true, speaker_volume: 100, log_haptics: false }
+            Config { haptics: false, haptics_gain_db: Some(24.0), ps5_feel: true, speed_limiter: true, speaker: true, speaker_volume: 100, log_haptics: false, lights: Default::default() }
         );
+        let l = Config::parse("lightbar_base=stamina\nplayer_lights=wanted\nlightbar_fuel=0\n").lights;
+        assert_eq!((l.base, l.leds, l.fuel), (crate::indicator::Base::Stamina, crate::indicator::Leds::Wanted, false));
         assert_eq!(Config::parse("haptics_gain_db=\n").haptics_gain_db, None);
     }
 }

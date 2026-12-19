@@ -27,6 +27,11 @@ Status: first release. All its tests pass, but it has not yet been tried in game
   levels for shakes and impacts. The player 1 light.
 - **Speaker.** Phone, calls and the police radio come from the pad's speaker, as on the PS5. Over Bluetooth the
   sound is sent as Opus. `speaker_volume` in the ini turns it down.
+- **Light bar and player lights.** The game's own PS5 light colours (police lights and the like) show first.
+  The rest of the time the bar shows the game's state: health (or stamina), wanted level in police blue and red,
+  stealth (yellow as someone grows suspicious, red when you are spotted) and fuel while you drive. The player lights
+  under the touchpad show how full your magazine is, and your wanted stars over it. The game's state is read
+  through [ViceHook](https://github.com/0x000NULL/vicehook); without it, only the game's own colours show.
 - **Adaptive Speed Limiter** (off by default). The PS5's driving aid: with the gas held lightly, the car keeps
   to the road's speed limit.
 
@@ -62,6 +67,8 @@ The DLL exports these `extern "C" fn() -> u8` a layer can ask, through `GetModul
 - `dualsense_ps5_playing`: always 0 since 1.0.3 (it used to ask you to still your motors while haptics sounded).
   `dualsense_ps5_bt_streaming` and `dualsense_ps5_bt_playing` are 1.0.0's names for these two.
 - `dualsense_ps5_feel`: the PS5 feel is on. On the PS5, the light bar is dark until the game sets a colour.
+- `dualsense_ps5_lights`: 1 since 1.1.0. The mod drives the light bar and the player lights, the game's own PS5
+  colours included, and writes them into your DualSense reports as they go out. Leave them alone.
 
 ## Build
 
@@ -75,6 +82,8 @@ GPL-3.0-or-later (LICENSE).
 - Haptics port: lobomfz, VIctory-xmem#273. Bluetooth haptics, speaker and the standalone mod: StuartVoid.
 - PS5 feel, engine haptics, rumble levels, speed limiter and speaker routing: ported from
   [DualSense PS5 Parity 1.3](https://github.com/Chris346logo/dualsense-ps5-parity) (GPL-3.0-or-later).
+- Light bar indicator: ported from [DualSense Lightbar Indicator](https://git.gtahub.st/rdtg/dualsense-lightbar-indicator)
+  0.1.0 by RDTG (GPL-3.0). The game's own light effects: lobomfz, VIctory-xmem#273.
 - Police radio on the speaker: larpcity/larp pull request 3116 (a-elkaim, GPL-3.0).
 - Bluetooth speaker report: [DS5Dongle](https://github.com/awalol/DS5Dongle) (MIT).
 - Bluetooth haptics report layout: Sdore's research in [SAxense](https://apps.sdore.me/SAxense). No code was copied.
